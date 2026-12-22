@@ -28,7 +28,7 @@ static uint32_t theme_terminal_pixel(uint32_t pixel) {
     if(high-low<24 || low==255) return theme_pixel(pixel);
     double coverage=(255-low)/255.;int fr=(int)((r-low)/coverage),fg=(int)((g-low)/coverage),fb=(int)((b-low)/coverage);
     int luma=(54*fr+183*fg+19*fb+128)>>8;
-    if(luma<220) { double amount=(220-luma)/(double)(255-luma);fr+=(int)((255-fr)*amount);fg+=(int)((255-fg)*amount);fb+=(int)((255-fb)*amount); }
+    if(luma<180) { double amount=(180-luma)/(double)(255-luma);fr+=(int)((255-fr)*amount);fg+=(int)((255-fg)*amount);fb+=(int)((255-fb)*amount); }
     r=(int)(17+(fr-17)*coverage);g=(int)(19+(fg-19)*coverage);b=(int)(24+(fb-24)*coverage);
     return 0xff000000u|(r<<16)|(g<<8)|b;
 }

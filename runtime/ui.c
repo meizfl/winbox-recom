@@ -171,7 +171,33 @@ static int video(CPU *c) { theme_init();if(ui.ready) return 1;
     if(!legacy_driver && !getenv("SDL_VIDEO_DRIVER") && getenv("WAYLAND_DISPLAY")) SDL_SetHint(SDL_HINT_VIDEO_DRIVER,"wayland,x11");
     if(!SDL_InitSubSystem(SDL_INIT_VIDEO)) { trap(c,SDL_GetError());return 0; }ui.ready=1;dpi_initialize();ui.started=SDL_GetTicks();fprintf(stderr,"WinBox video backend: %s\n",SDL_GetCurrentVideoDriver());return 1; }
 static cairo_surface_t *surface(int w,int h) { if(w<1) w=1;if(h<1) h=1;if(w>8192 || h>8192) return NULL;cairo_surface_t *s=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);cairo_t *cr=cairo_create(s);cairo_set_source_rgb(cr,.94,.94,.94);cairo_paint(cr);cairo_destroy(cr);return s; }
-static void font(DC *d) { Gdi *f=gdi(d->font);const char *family=f && *f->face ? f->face : "Tahoma";if(!strcmp(family,"MS Shell Dlg")) family="Tahoma";if(f && !*f->face && ((f->pitch&3)==1 || f->charset==255)) family="Courier New";cairo_select_font_face(d->cr,family,f && f->italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,f && f->weight>=600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);cairo_set_font_size(d->cr,f && f->size ? abs(f->size) : 12); }
+/* Legacy terminal faces resolve to a readable sans-serif monospace family on
+ * each host. Use the same hinted font for measurement and drawing. */
+static int terminal_font(const Gdi *f) {
+    return f && ((!*f->face && ((f->pitch&3)==1 || f->charset==255)) ||
+        !SDL_strcasecmp(f->face,"Courier New") || !SDL_strcasecmp(f->face,"Courier") ||
+        !SDL_strcasecmp(f->face,"Fixedsys") || !SDL_strcasecmp(f->face,"Terminal"));
+}
+static void font(DC *d) {
+    Gdi *f=gdi(d->font);int fixed=terminal_font(f);const char *family=f && *f->face ? f->face : "Tahoma";
+    if(!strcmp(family,"MS Shell Dlg")) family="Tahoma";if(fixed) family="monospace";
+    cairo_select_font_face(d->cr,family,f && f->italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,f && f->weight>=600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(d->cr,f && f->size ? abs(f->size) : 12);
+    cairo_font_options_t *options=cairo_font_options_create();
+    if(fixed) { cairo_font_options_set_antialias(options,CAIRO_ANTIALIAS_GRAY);cairo_font_options_set_hint_style(options,CAIRO_HINT_STYLE_FULL);cairo_font_options_set_hint_metrics(options,CAIRO_HINT_METRICS_ON); }
+    cairo_set_font_options(d->cr,options);cairo_font_options_destroy(options);
+}
+static uint32_t terminal_text_color(DC *d) {
+    uint32_t pixel=d->text;if(!terminal_font(gdi(d->font)) || (d->bg&0xffffff)!=0xffffff) return pixel;
+    int r=pixel&255,g=(pixel>>8)&255,b=(pixel>>16)&255;
+    int high=r>g ? r : g;if(b>high) high=b;int low=r<g ? r : g;if(b<low) low=b;
+    int luma=(54*r+183*g+19*b+128)>>8;
+    /* Keep ANSI hues but darken bright green/cyan/yellow on the white source
+     * canvas. Dark presentation reconstructs these hues with its own contrast. */
+    if(high-low>24 && luma>90) { r=r*90/luma;g=g*90/luma;b=b*90/luma; }
+    return (pixel&0xff000000u)|(b<<16)|(g<<8)|r;
+}
+
 static unsigned font_be16(const unsigned char *p) { return ((unsigned)p[0]<<8)|p[1]; }
 /* GDI uses VDMX vertical metrics and OS/2 average width, rather than Cairo's
  * line spacing or the mean advance of the Latin alphabet. Cache per HFONT. */
@@ -285,6 +311,35 @@ int ui_dpi_mapping_test(void) {
     double old_density=dpi_density,old_scale=dpi_scale;int ok=1;double scales[]={1,1.25,1.5,2,3};
     for(unsigned i=0;i<sizeof scales/sizeof *scales;i++) { dpi_density=dpi_scale=scales[i];if(dpi_units(96)!=(int)lround(96*scales[i])) ok=0;for(int value=-3000;value<=3000;value+=17) { int points=native_points(NULL,value),pixels=guest_pixels(NULL,points);if(abs(pixels-value)>(int)ceil(scales[i]/2)) ok=0; } }
     dpi_density=old_density;dpi_scale=old_scale;return ok;
+}
+static double terminal_test_luminance(uint32_t rgb) {
+    double channels[3]={(rgb>>16&255)/255.,(rgb>>8&255)/255.,(rgb&255)/255.};
+    for(int i=0;i<3;i++) channels[i]=channels[i]<=.04045 ? channels[i]/12.92 : pow((channels[i]+.055)/1.055,2.4);
+    return .2126*channels[0]+.7152*channels[1]+.0722*channels[2];
+}
+int ui_terminal_text_test(void) {
+    int ok=1;uint64_t handle=new_gdi(3);Gdi *f=gdi(handle);strcpy(f->face,"Courier New");f->pitch=0x31;
+    const char *sample="[admin@router] > /interface print";uint32_t colors[]={0,0x00ff00,0xffff00,0x00ffff,0xff0000};
+    for(int scale=1;scale<=3;scale++) {
+        f->size=12*scale;f->metric_valid=0;cairo_surface_t *image=surface(460*scale,140*scale);cairo_t *cr=cairo_create(image);cairo_set_source_rgb(cr,1,1,1);cairo_paint(cr);
+        DC d={.font=handle,.bg=0xffffff,.cr=cr};font(&d);FontMetrics metrics=font_metrics(&d);
+        cairo_text_extents_t a,b,line;cairo_text_extents(cr,"i",&a);cairo_text_extents(cr,"W",&b);cairo_text_extents(cr,sample,&line);
+        if(fabs(a.x_advance-b.x_advance)>.01 || fabs(line.x_advance-strlen(sample)*a.x_advance)>.01 || metrics.average!=(int)lround(a.x_advance)) { fprintf(stderr,"terminal metrics scale=%d i=%g W=%g line=%g average=%d\n",scale,a.x_advance,b.x_advance,line.x_advance,metrics.average);ok=0; }
+        for(int ch=32;ch<127;ch++) { char glyph[2]={(char)ch,0};cairo_text_extents_t cell;cairo_text_extents(cr,glyph,&cell);if(fabs(cell.x_advance-a.x_advance)>.01) ok=0; }
+        for(unsigned n=0;n<sizeof colors/sizeof *colors;n++) {
+            d.text=colors[n];uint32_t c=terminal_text_color(&d),rgb=((c&255)<<16)|(c&0xff00)|((c>>16)&255);
+            if(1.05/(terminal_test_luminance(rgb)+.05)<4.5) { fprintf(stderr,"terminal light contrast: %06x\n",rgb);ok=0; }
+            uint32_t dark=theme_terminal_pixel(0xff000000|rgb);if((terminal_test_luminance(dark)+.05)/(terminal_test_luminance(0x111318)+.05)<7) { fprintf(stderr,"terminal dark contrast: %08x\n",dark);ok=0; }
+            color(cr,c);cairo_move_to(cr,12*scale,(22+n*24)*scale);cairo_show_text(cr,sample);
+        }
+        cairo_destroy(cr);
+        const char *preview=getenv("WINBOX_TEST_TERMINAL_PREVIEW");if(scale==1 && preview) {
+            cairo_surface_t *both=surface(920,140);cr=cairo_create(both);cairo_set_source_surface(cr,image,0,0);cairo_paint(cr);
+            Window terminal={.title="Terminal <1>"};cairo_surface_t *dark=theme_copy_region(image,0,0,460,140);theme_apply(dark,&terminal);cairo_set_source_surface(cr,dark,460,0);cairo_rectangle(cr,460,0,460,140);cairo_fill(cr);cairo_destroy(cr);cairo_surface_write_to_png(both,preview);cairo_surface_destroy(dark);cairo_surface_destroy(both);
+        }
+        cairo_surface_destroy(image);
+    }
+    memset(f,0,sizeof *f);return ok;
 }
 int ui_drag_render_benchmark(void) {
     theme.initialized=1;theme.dark=1;Window *root=&ui.windows[1],*panel=&ui.windows[2];
@@ -751,7 +806,7 @@ int ui_api(CPU *c,const char *name,uint64_t *result) {
 
         const char *menu_choice=getenv("WINBOX_TEST_MENU_SELECT");if(menu_choice && !ui.test_popup && (IS("TextOutA") || drawing)) { char label[256];size_t used=0;for(const char *p=s;*p && *p!='\t' && used<255;p++) if(*p!='&') label[used++]=*p;label[used]=0;if(!strcmp(label,menu_choice)) { Window *popup=window(d->window);while(popup && !popup->native && window(popup->parent)) popup=window(popup->parent);if(!popup || !popup->native || strcmp(popup->class_name,"routeros_canvas") || !(popup->style&0x80000000)) { popup=NULL;for(int i=MAX_WINDOWS-1;i>0;i--) if(ui.windows[i].used && ui.windows[i].native && !strcmp(ui.windows[i].class_name,"routeros_canvas") && (ui.windows[i].style&0x80000000)) { popup=&ui.windows[i];break; } }if(popup) { double px=x+width/2.,py=y+height/2.;cairo_user_to_device(d->cr,&px,&py);ui.test_popup=popup->hwnd;ui.test_popup_at=SDL_GetTicks()+200;ui.test_popup_x=px;ui.test_popup_y=py; } } }
         if(IS("TextOutA") && getenv("WINBOX_TEST_TERMINAL")) { static char row[2048];static size_t used;static int last_y=-1,last_x=-1,reported;if(y!=last_y || x<last_x) used=0;size_t count=strlen(s);if(count<sizeof row-used) { memcpy(row+used,s,count);used+=count;row[used]=0;if(!reported && strstr(row,"WINBOX_NATIVE_TERMINAL_OK")) { fprintf(stderr,"WinBox smoke terminal output verified\n");reported=1; } }last_y=y;last_x=x; }
-        if(d->bgmode==2) { color(d->cr,d->bg);cairo_rectangle(d->cr,x,y,width,height);cairo_fill(d->cr); }color(d->cr,d->text);cairo_move_to(d->cr,x,y+metrics.ascent);cairo_show_text(d->cr,s);if(clipped) cairo_restore(d->cr);free(s);RET(drawing ? height : 1);
+        if(d->bgmode==2) { color(d->cr,d->bg);cairo_rectangle(d->cr,x,y,width,height);cairo_fill(d->cr); }color(d->cr,terminal_text_color(d));cairo_move_to(d->cr,x,y+metrics.ascent);cairo_show_text(d->cr,s);if(clipped) cairo_restore(d->cr);free(s);RET(drawing ? height : 1);
     }
     if(IS("GetTextMetricsA")) { DC *d=dc(A(0));if(!d) RET(0);font(d);FontMetrics m=font_metrics(d);Gdi *f=gdi(d->font);uint8_t *p=writable_memory(c,A(1),56);if(p) memset(p,0,56);int values[]={m.height,m.ascent,m.descent,m.internal,m.external,m.average,m.maximum,f && f->weight ? f->weight : 400,0,dpi_units(96),dpi_units(96)};for(unsigned i=0;i<11;i++) store(c,A(1)+4*i,32,values[i]);cairo_text_extents_t thin,wide;cairo_text_extents(d->cr,"i",&thin);cairo_text_extents(d->cr,"W",&wide);int fixed=fabs(thin.x_advance-wide.x_advance)<0.01;store(c,A(1)+44,8,32);store(c,A(1)+45,8,255);store(c,A(1)+46,8,'?');store(c,A(1)+47,8,32);store(c,A(1)+48,8,f ? f->italic : 0);store(c,A(1)+49,8,f ? f->underline : 0);store(c,A(1)+50,8,f ? f->strike : 0);store(c,A(1)+51,8,fixed ? 0x36 : 0x27);store(c,A(1)+52,8,f ? f->charset : 0);RET(1); }
     if(IS("GetCharWidth32A") || IS("GetCharWidthA")) { DC *d=dc(A(0));if(!d) RET(0);font(d);for(uint64_t n=A(1);n<=A(2) && n<256;n++) { char s[2]={(char)(n<128 ? n : '?'),0};cairo_text_extents_t ext;cairo_text_extents(d->cr,s,&ext);store(c,A(3)+(n-A(1))*4,32,(int)ceil(ext.x_advance)); }RET(1); }

@@ -13,6 +13,6 @@ static const char portable_font_config[] =
 "  <alias><family>Tahoma</family><accept><family>Arial</family><family>Helvetica</family><family>DejaVu Sans</family></accept></alias>\n"
 "  <alias><family>Courier New</family><accept><family>Courier</family><family>Menlo</family><family>DejaVu Sans Mono</family></accept></alias>\n"
 "  <alias><family>sans-serif</family><prefer><family>Tahoma</family><family>Arial</family><family>Helvetica</family><family>DejaVu Sans</family></prefer></alias>\n"
-"  <alias><family>monospace</family><prefer><family>Courier New</family><family>Menlo</family><family>Courier</family><family>DejaVu Sans Mono</family></prefer></alias>\n"
+"  <alias><family>monospace</family><prefer><family>Menlo</family><family>DejaVu Sans Mono</family><family>Noto Sans Mono</family><family>Liberation Mono</family></prefer></alias>\n"
 "</fontconfig>\n"
 ;
