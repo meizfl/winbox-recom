@@ -8,15 +8,15 @@ on:
       build_run:
         description: Successful Native packages workflow run
         required: true
-        default: '50941404253'
+        default: '50947639828'
       linux_run:
         description: Workflow run containing the successful Linux job
         required: true
-        default: '50941404253'
+        default: '50947639828'
       tag:
         description: Existing preview tag for that source snapshot
         required: true
-        default: v0.2.0-preview.5
+        default: v0.2.0-preview.6
 permissions:
   contents: write
   actions: read
@@ -40,8 +40,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      BUILD_RUN: ${{ inputs.build_run || '50941404253' }}
-      LINUX_RUN: ${{ inputs.linux_run || '50941404253' }}
+      BUILD_RUN: ${{ inputs.build_run || '50947639828' }}
+      LINUX_RUN: ${{ inputs.linux_run || '50947639828' }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Wait for builds without occupying a macOS runner
@@ -61,7 +61,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     env:
-      BUILD_RUN: ${{ inputs.build_run || '50941404253' }}
+      BUILD_RUN: ${{ inputs.build_run || '50947639828' }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -108,9 +108,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
-      BUILD_RUN: ${{ inputs.build_run || '50941404253' }}
-      LINUX_RUN: ${{ inputs.linux_run || '50941404253' }}
-      PREVIEW_TAG: ${{ inputs.tag || 'v0.2.0-preview.5' }}
+      BUILD_RUN: ${{ inputs.build_run || '50947639828' }}
+      LINUX_RUN: ${{ inputs.linux_run || '50947639828' }}
+      PREVIEW_TAG: ${{ inputs.tag || 'v0.2.0-preview.6' }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
