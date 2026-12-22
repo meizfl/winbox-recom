@@ -162,6 +162,7 @@ static char *iconv_latin(const char *to,const char *from,const char *input,size_
     }
     return out;
 }
+#include "ui_edges.inc"
 #include "ui_theme.inc"
 #include "ui_wallpaper.inc"
 #include "ui_theme_cache.inc"
@@ -227,7 +228,7 @@ static FontMetrics font_metrics(DC *d) {
 static void discard_dc_states(DC *d) { while(d->saved) { DCState *state=d->saved;d->saved=state->next;cairo_destroy(state->cr);free(state); }d->save_depth=0; }
 static void resize_canvas(Window *w,int width,int height) {
     cairo_surface_t *next=surface(width,height);if(!next) return;cairo_surface_t *old=w->surface;
-    if(old) { cairo_t *copy=cairo_create(next);int oldw=cairo_image_surface_get_width(old),oldh=cairo_image_surface_get_height(old);cairo_rectangle(copy,0,0,width<oldw ? width : oldw,height<oldh ? height : oldh);cairo_clip(copy);cairo_set_operator(copy,CAIRO_OPERATOR_SOURCE);cairo_set_source_surface(copy,old,0,0);cairo_paint(copy);cairo_destroy(copy); }
+    if(old) { cairo_t *copy=cairo_create(next);int oldw=cairo_image_surface_get_width(old),oldh=cairo_image_surface_get_height(old);cairo_rectangle(copy,0,0,width<oldw ? width : oldw,height<oldh ? height : oldh);cairo_clip(copy);cairo_set_operator(copy,CAIRO_OPERATOR_SOURCE);cairo_set_source_surface(copy,old,0,0);cairo_paint(copy);DC src={.surface=old,.cr=copy},dst={.surface=next,.cr=copy};edge_blit(&dst,&src,0,0,width<oldw ? width : oldw,height<oldh ? height : oldh,0,0,0xcc);cairo_destroy(copy); }
     w->w=width;w->h=height;w->surface=next;Window *root=w;for(unsigned depth=0;root && !root->native && depth<MAX_WINDOWS;depth++) root=window(root->parent);if(root) root->resize_pending=1;
     for(unsigned i=1;i<MAX_GDI;i++) if(ui.dc[i].used && ui.dc[i].surface==old) { DC *d=&ui.dc[i];cairo_matrix_t matrix;cairo_get_matrix(d->cr,&matrix);discard_dc_states(d);cairo_destroy(d->cr);d->surface=next;d->cr=cairo_create(next);cairo_set_matrix(d->cr,&matrix);font(d); }
     if(old) cairo_surface_destroy(old);
@@ -340,6 +341,30 @@ int ui_terminal_text_test(void) {
         cairo_surface_destroy(image);
     }
     memset(f,0,sizeof *f);return ok;
+}
+static uint32_t edge_test_pixel(cairo_surface_t *image,int x,int y) { cairo_surface_flush(image);uint32_t pixel;memcpy(&pixel,cairo_image_surface_get_data(image)+y*cairo_image_surface_get_stride(image)+4*x,4);return pixel; }
+int ui_edge_theme_test(void) {
+    int ok=1;theme.initialized=1;theme.dark=1;
+    Window w={.w=100,.h=70,.surface=surface(100,70),.title="fixture",.class_name="fixture"};
+    cairo_t *cr=cairo_create(w.surface);DC d={.cr=cr,.surface=w.surface};cairo_set_source_rgb(cr,1,1,1);cairo_paint(cr);
+    int x=4,y=4,r=50,b=30;draw_edge(&d,&x,&y,&r,&b,5,15);
+    cairo_surface_t *dark=theme_cached_layer(&w);if(edge_test_pixel(dark,20,5)!=0xff646973 || edge_test_pixel(dark,20,28)!=0xff191b20) ok=0;
+    x=4;y=4;r=50;b=30;draw_edge(&d,&x,&y,&r,&b,10,15);
+    dark=theme_cached_layer(&w);if(edge_test_pixel(dark,20,5)!=0xff090b0f || edge_test_pixel(dark,20,28)!=0xff41454e) ok=0;
+    /* The sidecar follows memory-DC SRCCOPY, including source/destination origins. */
+    Window copy={.w=100,.h=70,.surface=surface(100,70),.title="fixture",.class_name="fixture"};cairo_t *cc=cairo_create(copy.surface);DC dest={.cr=cc,.surface=copy.surface};
+    cairo_translate(cr,2,3);cairo_translate(cc,5,6);cairo_rectangle(cc,10,10,70,50);cairo_clip(cc);
+    cairo_set_source_surface(cc,w.surface,10-2,10-3);cairo_rectangle(cc,10,10,60,35);cairo_fill(cc);edge_blit(&dest,&d,10,10,60,35,0,0,0xcc);
+    dark=theme_cached_layer(&copy);if(edge_test_pixel(dark,33,18)!=0xff090b0f) ok=0;
+    cairo_identity_matrix(cr);
+    /* Clearing a white highlight with white changes only the sidecar. Cached
+     * presentation must still update and must not leave a ghost bevel. */
+    x=4;y=40;r=50;b=60;draw_edge(&d,&x,&y,&r,&b,4,15);dark=theme_cached_layer(&w);if(edge_test_pixel(dark,20,40)!=0xff646973) ok=0;
+    edge_clear(&d,10,40,30,1,0);cairo_set_source_rgb(cr,1,1,1);cairo_rectangle(cr,10,40,30,1);cairo_fill(cr);
+    dark=theme_cached_layer(&w);if(edge_test_pixel(dark,20,40)!=theme_pixel(0xffffffff)) ok=0;
+    /* Inputs retain their original GDI colors, independent of presentation. */
+    if(edge_test_pixel(w.surface,20,5)!=edge_argb(21)) ok=0;
+    cairo_destroy(cc);cairo_destroy(cr);cairo_surface_destroy(copy.surface);cairo_surface_destroy(w.surface);return ok;
 }
 int ui_drag_render_benchmark(void) {
     theme.initialized=1;theme.dark=1;Window *root=&ui.windows[1],*panel=&ui.windows[2];
@@ -762,7 +787,7 @@ int ui_api(CPU *c,const char *name,uint64_t *result) {
     if(IS("SelectObject")) { DC *d=dc(A(0));Gdi *o=gdi(A(1));if(!d || !o) RET(0);uint64_t old=0;if(o->type==1) { old=d->brush;d->brush=A(1); }else if(o->type==2) { old=d->pen;d->pen=A(1); }else if(o->type==3) { old=d->font;d->font=A(1);font(d); }else if(o->type==4 && o->surface) { old=d->bitmap;d->bitmap=A(1);cairo_destroy(d->cr);d->surface=o->surface;d->cr=cairo_create(d->surface);font(d); }RET(old); }
     if(IS("DeleteObject")) { Gdi *o=gdi(A(0));if(o) { if(o->surface) cairo_surface_destroy(o->surface);o->used=0; }RET(1); }
     if(IS("SetTextColor") || IS("SetBkColor") || IS("GetTextColor") || IS("SetBkMode")) { DC *d=dc(A(0));if(!d) RET(0);if(IS("GetTextColor")) RET(d->text);uint32_t old=IS("SetTextColor") ? d->text : IS("SetBkColor") ? d->bg : d->bgmode;if(IS("SetTextColor")) d->text=A(1);else if(IS("SetBkColor")) d->bg=A(1);else d->bgmode=A(1);RET(old); }
-    if(IS("FillRect") || IS("FrameRect")) { DC *d=dc(A(0));if(!d) RET(0);int x=load(c,A(1),32),y=load(c,A(1)+4,32),r=load(c,A(1)+8,32),b=load(c,A(1)+12,32);Gdi *o=gdi(A(2));color(d->cr,o ? o->color : syscolor((unsigned)A(2)-1));cairo_rectangle(d->cr,x,y,r-x,b-y);if(IS("FrameRect")) { cairo_set_line_width(d->cr,1);cairo_stroke(d->cr); }else cairo_fill(d->cr);RET(1); }
+    if(IS("FillRect") || IS("FrameRect")) { DC *d=dc(A(0));if(!d) RET(0);int x=load(c,A(1),32),y=load(c,A(1)+4,32),r=load(c,A(1)+8,32),b=load(c,A(1)+12,32);Gdi *o=gdi(A(2));int frame=IS("FrameRect");edge_clear(d,x,y,r-x,b-y,frame);color(d->cr,o ? o->color : syscolor((unsigned)A(2)-1));if(frame) { if(r>x && b>y) { cairo_rectangle(d->cr,x,y,r-x,1);cairo_rectangle(d->cr,x,b-1,r-x,1);cairo_rectangle(d->cr,x,y,1,b-y);cairo_rectangle(d->cr,r-1,y,1,b-y);cairo_fill(d->cr); } }else { cairo_rectangle(d->cr,x,y,r-x,b-y);cairo_fill(d->cr); }RET(1); }
     if(IS("BitBlt")) {
         DC *d=dc(A(0)),*src=dc(A(5));if(!d || !src) RET(0);int x=(int)A(1),y=(int)A(2),width=(int)A(3),height=(int)A(4);if(width<=0 || height<=0 || width>8192 || height>8192) RET(0);
         unsigned rop=(A(8)>>16)&255;cairo_surface_t *pixels=NULL;
@@ -777,9 +802,13 @@ int ui_api(CPU *c,const char *name,uint64_t *result) {
                 }memcpy(out+row*os+col*4,&result,4);
             }cairo_surface_mark_dirty(pixels);
         }
-        cairo_save(d->cr);cairo_rectangle(d->cr,x,y,width,height);cairo_clip(d->cr);cairo_set_source_surface(d->cr,pixels ? pixels : src->surface,pixels ? x : x-(int)A(6),pixels ? y : y-(int)A(7));cairo_paint(d->cr);cairo_restore(d->cr);if(pixels) cairo_surface_destroy(pixels);RET(1);
+        cairo_save(d->cr);cairo_rectangle(d->cr,x,y,width,height);cairo_clip(d->cr);cairo_set_source_surface(d->cr,pixels ? pixels : src->surface,pixels ? x : x-(int)A(6),pixels ? y : y-(int)A(7));cairo_paint(d->cr);cairo_restore(d->cr);if(pixels) cairo_surface_destroy(pixels);edge_blit(d,src,x,y,width,height,(int)A(6),(int)A(7),rop);RET(1);
     }
-    if(IS("DrawEdge") || IS("DrawFocusRect")) { DC *d=dc(A(0));if(!d) RET(0);int x=load(c,A(1),32),y=load(c,A(1)+4,32),r=load(c,A(1)+8,32),b=load(c,A(1)+12,32);cairo_save(d->cr);cairo_set_line_width(d->cr,1);if(IS("DrawFocusRect")) { double dash[]={1,1};cairo_set_dash(d->cr,dash,2,0);color(d->cr,0);cairo_rectangle(d->cr,x+.5,y+.5,r-x-1,b-y-1);cairo_stroke(d->cr); }else { color(d->cr,(A(2)&(2|8)) ? syscolor(16) : syscolor(20));cairo_move_to(d->cr,x+.5,b-.5);cairo_line_to(d->cr,x+.5,y+.5);cairo_line_to(d->cr,r-.5,y+.5);cairo_stroke(d->cr);color(d->cr,(A(2)&(2|8)) ? syscolor(20) : syscolor(16));cairo_move_to(d->cr,r-.5,y+.5);cairo_line_to(d->cr,r-.5,b-.5);cairo_line_to(d->cr,x+.5,b-.5);cairo_stroke(d->cr);if(A(3)&0x2000) rectangle(c,A(1),x+2,y+2,r-2,b-2); }cairo_restore(d->cr);RET(1); }
+    if(IS("DrawEdge") || IS("DrawFocusRect")) {
+        DC *d=dc(A(0));if(!d) RET(0);int x=load(c,A(1),32),y=load(c,A(1)+4,32),r=load(c,A(1)+8,32),b=load(c,A(1)+12,32);
+        if(IS("DrawEdge")) { int drawn=draw_edge(d,&x,&y,&r,&b,A(2),A(3));if(A(3)&0x2000) rectangle(c,A(1),x,y,r,b);RET(drawn); }
+        cairo_save(d->cr);cairo_set_line_width(d->cr,1);double dash[]={1,1};cairo_set_dash(d->cr,dash,2,0);color(d->cr,0);cairo_rectangle(d->cr,x+.5,y+.5,r-x-1,b-y-1);cairo_stroke(d->cr);cairo_restore(d->cr);RET(1);
+    }
     if(IS("SetROP2")) { DC *d=dc(A(0));if(d) cairo_set_operator(d->cr,A(1)==7 ? CAIRO_OPERATOR_DIFFERENCE : CAIRO_OPERATOR_OVER);RET(13); }
     if(IS("GetPixel")) { DC *d=dc(A(0));if(!d) RET(UINT32_MAX);int x=A(1),y=A(2);if(x<0 || y<0 || x>=cairo_image_surface_get_width(d->surface) || y>=cairo_image_surface_get_height(d->surface)) RET(UINT32_MAX);cairo_surface_flush(d->surface);uint32_t pixel;memcpy(&pixel,cairo_image_surface_get_data(d->surface)+y*cairo_image_surface_get_stride(d->surface)+4*x,4);RET(((pixel>>16)&255)|(pixel&0xff00)|((pixel&255)<<16)); }
     if(IS("ScrollWindowEx")) { Window *w=window(A(0));if(w) enqueue(w->hwnd,0xf,0,0);RET(2); }

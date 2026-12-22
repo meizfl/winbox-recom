@@ -14,7 +14,7 @@ static uint64_t theme_surface_hash(cairo_surface_t *image) {
 static cairo_surface_t *theme_cached_layer(Window *w) {
     unsigned context=w->title && *w->title && !strcmp(w->class_name,"routeros_dbl_canvas");
     for(Window *p=w;p;p=window(p->parent)) if(p->title && !strncmp(p->title,"Terminal",8)) { context|=2;break; }
-    uint64_t hash=theme_surface_hash(w->surface);ThemeCache *cache=cairo_surface_get_user_data(w->surface,&theme_cache_key);
+    uint64_t hash=theme_surface_hash(w->surface);cairo_surface_t *roles=edge_roles(w->surface,0);if(roles) hash^=theme_surface_hash(roles);ThemeCache *cache=cairo_surface_get_user_data(w->surface,&theme_cache_key);
     if(!cache) { cache=calloc(1,sizeof *cache);if(!cache) return NULL;if(cairo_surface_set_user_data(w->surface,&theme_cache_key,cache,theme_cache_destroy)!=CAIRO_STATUS_SUCCESS) { free(cache);return NULL; } }
     if(!cache->image || cache->hash!=hash || cache->context!=context) {
         cairo_surface_t *image=theme_copy_region(w->surface,0,0,w->w,w->h);if(!image || cairo_surface_status(image)!=CAIRO_STATUS_SUCCESS) { if(image) cairo_surface_destroy(image);return NULL; }

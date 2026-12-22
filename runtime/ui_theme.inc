@@ -70,11 +70,13 @@ static void theme_apply(cairo_surface_t *image,Window *root) {
             if(first>=0) { int run=0;for(int y=0;y<height;y++) { uint32_t pixel;memcpy(&pixel,pixels+y*stride+first*4,4);run=theme_blue(pixel) ? run+1 : 0;if(run==10) { brand_x=first;brand_y=y-9;brand=theme_copy_region(image,first,brand_y,last-first+1,height-brand_y);break; } } }
         }
     }
+    cairo_surface_t *roles=root ? edge_roles(root->surface,0) : NULL;const unsigned char *role_pixels=NULL;int role_stride=0;if(roles) { cairo_surface_flush(roles);role_pixels=cairo_image_surface_get_data(roles);role_stride=cairo_image_surface_get_stride(roles); }
     int terminal_context=0;for(Window *p=root;p;p=window(p->parent)) if(p->title && !strncmp(p->title,"Terminal",8)) { terminal_context=1;break; }
     for(int y=0;y<height;y++) for(int x=0;x<width;x++) {
         uint32_t pixel;memcpy(&pixel,pixels+y*stride+4*x,4);unsigned r=(pixel>>16)&255,g=(pixel>>8)&255,b=pixel&255;int terminal=0;
         terminal=terminal_context && (!count || y>frames[0].caption_y+dpi_units(20));
-        pixel=terminal ? theme_terminal_pixel(pixel) : (pixel>>24)==255 && r==g && g==b ? gray[r] : theme_pixel(pixel);memcpy(pixels+y*stride+4*x,&pixel,4);
+        unsigned role=role_pixels ? role_pixels[y*role_stride+x] : 0;uint32_t bevel=role ? edge_dark_pixel(role-1,pixel) : 0;
+        pixel=bevel ? bevel : terminal ? theme_terminal_pixel(pixel) : (pixel>>24)==255 && r==g && g==b ? gray[r] : theme_pixel(pixel);memcpy(pixels+y*stride+4*x,&pixel,4);
     }
     cairo_surface_mark_dirty(image);cairo_t *cr=cairo_create(image);
     if(brand) { cairo_set_source_surface(cr,brand,brand_x,brand_y);cairo_paint(cr);cairo_surface_destroy(brand); }
